@@ -1,0 +1,10 @@
+format = "0"
+type = "flow"
+id = "test_audit"
+name = "Test audit"
+description = "Test audit: two auditors find a project's test gaps -- one coverage, one quality -- and a fresh reviewer weeds out the false ones."
+
+[entries.test_audit]
+function = "__init__:test_audit"
+name = "Test audit"
+description = "Run the tests, audit the gaps from two lenses, and hold every gap to the repository."

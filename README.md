@@ -11,11 +11,18 @@ reason to report again. What stands comes out as a structured report and a markd
 
 ## Usage
 
-Run it in the repository you want audited, pointing `-f` at this flow's directory:
+Add it as a flowverse and install the flow out of it:
+
+```sh
+hmz flowverses add git+https://github.com/kdb17wsl/test_audit
+hmz flowverses install @test_audit/test_audit
+```
+
+Then run it in the repository you want audited:
 
 ```sh
 cd ~/shop
-hmz exec -f ~/flows/test_audit \
+hmz exec -f @test_audit/test_audit \
     -a coverage_auditor=claude/claude-opus-5:high \
     -a quality_auditor=claude/claude-haiku-4-5 \
     -a reviewer=claude/claude-opus-5 \
@@ -23,7 +30,8 @@ hmz exec -f ~/flows/test_audit \
     "audit the checkout module's tests"
 ```
 
-Or copy `test_audit/` into a project's `.hmz/flows/` and run it as `-f test_audit`.
+Or skip the flowverse: run the flow by path (`hmz exec -f ~/flows/test_audit …`), or copy
+`test_audit/` into a project's `.hmz/flows/` and run it as `-f test_audit`.
 
 The flow runs `test_command` (`uv run pytest -q` by default) in the workspace itself, so
 its output is fact rather than claim; a non-zero exit does not stop the audit. It writes

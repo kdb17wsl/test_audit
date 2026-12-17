@@ -306,3 +306,79 @@ async def test_resume_picks_up_mid_audit(tmp_path: Path) -> None:
     ]
     assert reason in cov.prompts[0]
     assert "stopped" in cov.prompts[0]
+
+
+async def test_writer_writes_and_the_reviewer_says_sound() -> None:
+    cov = fakes.FakeAgentDriver(reply=[report(gap("checkout totals"))])
+    qual = fakes.FakeAgentDriver(reply=[report(gap("discount tests"))])
+    judge = fakes.FakeAgentDriver(
+        reply=[review(kept(0), kept(1)), {"sound": True, "verdict": ""}]
+    )
+    writer = fakes.FakeAgentDriver(
+        reply=[{"added": ["tests/test_totals.py"], "notes": "one test per missing case"}]
+    )
+    box = workspace()
+
+    said = await fakes.run_fake(
+        FLOW,
+        "audit the checkout tests",
+        agents={
+            "coverage_auditor": cov,
+            "quality_auditor": qual,
+            "reviewer": judge,
+            "writer": writer,
+        },
+        local=box,
+        params={"rounds": 1},
+    )
+
+    assert said.written is not None
+    assert said.written.added == ["tests/test_totals.py"]
+    assert said.written.sound is True
+    assert said.written.test.returncode == 0
+    assert len(box.commands) == 2  # the suite runs before and after the writer
+    assert "checkout totals" in writer.prompts[0]
+    assert "tests/test_totals.py" in judge.prompts[1]
+
+
+async def test_unsound_tests_are_flagged() -> None:
+    verdict = "tests/test_totals.py asserts nothing"
+    said = await fakes.run_fake(
+        FLOW,
+        "audit the checkout tests",
+        agents={
+            "coverage_auditor": fakes.FakeAgentDriver(reply=[report(gap("checkout totals"))]),
+            "quality_auditor": fakes.FakeAgentDriver(reply=[report(gap("discount tests"))]),
+            "reviewer": fakes.FakeAgentDriver(
+                reply=[review(kept(0), kept(1)), {"sound": False, "verdict": verdict}]
+            ),
+            "writer": fakes.FakeAgentDriver(
+                reply=[{"added": ["tests/test_totals.py"], "notes": ""}]
+            ),
+        },
+        local=workspace(),
+        params={"rounds": 1},
+    )
+
+    assert said.written is not None
+    assert said.written.sound is False
+    assert said.written.verdict == verdict
+    assert "unsound" in said.summary
+
+
+async def test_without_the_writer_nothing_is_written() -> None:
+    box = workspace()
+    said = await fakes.run_fake(
+        FLOW,
+        "audit the checkout tests",
+        agents={
+            "coverage_auditor": fakes.FakeAgentDriver(reply=[report(gap("checkout totals"))]),
+            "quality_auditor": fakes.FakeAgentDriver(reply=[report(gap("discount tests"))]),
+            "reviewer": fakes.FakeAgentDriver(reply=[review(kept(0), kept(1))]),
+        },
+        local=box,
+        params={"rounds": 1},
+    )
+
+    assert said.written is None
+    assert len(box.commands) == 1

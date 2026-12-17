@@ -8,6 +8,8 @@ coverage gaps (paths, branches and functions no test exercises), one for quality
 every round holds every gap to what the files show: an invented gap is dropped, a
 duplicated gap is dropped, and each drop goes back to the auditor that reported it as the
 reason to report again. What stands comes out as a structured report and a markdown file.
+Give it a `writer` and what stands is written as tests as well: the suite is run again, and
+the reviewer judges whether the new tests are sound before the report says so.
 
 ## Usage
 
@@ -26,9 +28,13 @@ hmz exec -f @test_audit/test_audit \
     -a coverage_auditor=claude/claude-opus-5:high \
     -a quality_auditor=claude/claude-haiku-4-5 \
     -a reviewer=claude/claude-opus-5 \
+    -a writer=claude/claude-opus-5:high \
     -p budget.cost=10 \
     "audit the checkout module's tests"
 ```
+
+`-a writer=…` is optional: with it, what stands is written as tests, the suite runs again,
+and the reviewer judges the new tests; without it the run is a read-only audit.
 
 Or skip the flowverse: run the flow by path (`hmz exec -f ~/flows/test_audit …`), or copy
 `test_audit/` into a project's `.hmz/flows/` and run it as `-f test_audit`.

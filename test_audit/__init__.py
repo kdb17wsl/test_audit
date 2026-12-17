@@ -9,7 +9,9 @@ auditors read the repository against it -- one for coverage gaps, one for qualit
 two models fail differently -- and each reports what its lens finds. A fresh reviewer every
 round holds what they report to the repository: an invented gap is dropped, a duplicated gap
 is dropped, and every drop goes back to the auditor that reported it as the reason to report
-again.
+again. Give it a `writer` (`-a writer=…`) and what stands is written as tests as well: the
+suite is run again, and the reviewer judges whether the new tests are sound before the report
+says so.
 
 It ends when the last round's review leaves nothing dropped, or `rounds` run out; a turn that
 fails ends it with that failure, and the budget's `BudgetExceeded` ends it when the budget is
@@ -146,6 +148,46 @@ class TestRun(pydantic.BaseModel):
     tail: str
 
 
+class WriteUp(pydantic.BaseModel):
+    """What the writer says it wrote. The descriptions are the instruction."""
+
+    model_config = {"extra": "forbid"}
+
+    added: list[str] = Field(
+        description="Every test file written or changed, as its path in the workdir."
+    )
+    notes: str = Field(
+        "", description="Anything a maintainer should know about what was written."
+    )
+
+
+class Sound(pydantic.BaseModel):
+    """What the reviewer makes of the new tests. The descriptions are the instruction."""
+
+    model_config = {"extra": "forbid"}
+
+    sound: bool = Field(
+        description="True only if every new test genuinely covers the gap it was written "
+        "for: it can fail, it asserts what the gap's missing cases expect, and no existing "
+        "test was weakened, stubbed or special-cased to make the suite pass."
+    )
+    verdict: str = Field(
+        "",
+        description="What is wrong and what to fix, citing files and lines. Empty when "
+        "sound is true.",
+    )
+
+
+class Written(pydantic.BaseModel):
+    """What the writer did, what came of it, and what the reviewer made of that."""
+
+    added: list[str]
+    notes: str
+    test: TestRun
+    sound: bool | None = None
+    verdict: str = ""
+
+
 class Report(pydantic.BaseModel):
     """The audit's result: what stood, what did not, and the test run it rests on."""
 
@@ -154,6 +196,7 @@ class Report(pydantic.BaseModel):
     gaps: list[Found]
     dropped: list[Drop]
     test: TestRun
+    written: Written | None = None
 
 
 class Params(FlowParams):
@@ -187,12 +230,20 @@ class Reviewer(Agent):
     _skills = ("review-notes",)
 
 
+class Writer(Agent):
+    """Writes the tests the gaps ask for, and touches nothing else."""
+
+    permission = Permission("workspace-write")
+    _skills = ("test-writing",)
+
+
 class Agents(AgentCollection):
-    """The two that report and the one that decides."""
+    """The two that report, the one that decides, and the one that writes."""
 
     coverage_auditor: Auditor
     quality_auditor: Auditor
     reviewer: Reviewer
+    writer: Writer | None = None
 
 
 class Workspace(LocalEnv, BashEnvMixin, FilesEnvMixin):
@@ -261,6 +312,55 @@ was stopped before it finished. What carries over is the repository and the repo
 review below, not the sessions that made them.
 
 {body}"""
+
+WRITE = """You are a meticulous test writer, running in the working directory of the project \
+the audit below was taken of. Write the tests the gaps ask for. Each test must be able to \
+fail, and must assert what the gap's `missing` cases expect -- the `suggestion` is a sketch \
+to start from, not a limit. Touch nothing but tests: no implementation change, no weakening, \
+skipping or special-casing of a test that already exists.
+
+The task that was audited:
+<task>
+{task}
+</task>
+
+The test command's output tail before your work, as fact:
+<test_output>
+{output}
+</test_output>
+
+The gaps that stood, each with the cases missing and its suggestion:
+<gaps>
+{gaps}
+</gaps>
+
+Write the tests, then answer with the schema: every file you wrote or changed."""
+
+SOUNDS = """You are a meticulous reviewer of newly written tests, running in the working \
+directory of the project. Judge only what the writer added, against the gaps it was writing \
+for. Be vigilant: treat tests that pass whatever the code does -- asserting nothing, \
+hard-coding the answer, weakened or special-cased -- as the thing you are most there to \
+catch. What the writer says it did is a claim; the files are the evidence.
+
+The task that was audited:
+<task>
+{task}
+</task>
+
+The gaps the new tests were written for:
+<gaps>
+{gaps}
+</gaps>
+
+What the writer says it did:
+<writer_said>
+{said}
+</writer_said>
+
+The test command's output tail after the writer's work, as fact:
+<test_output>
+{output}
+</test_output>"""
 
 
 class _Item(NamedTuple):
@@ -413,6 +513,23 @@ def _markdown(task: str, report: Report) -> str:
     ] or ["| | | (none stand) | | | |"]
     lines += ["", "## Disproved (not counted)"]
     lines += [f"- {drop.source} {drop.gap.area}: {drop.reason}" for drop in report.dropped] or ["- (none)"]
+    if report.written is not None:
+        written = report.written
+        sound = "unchecked" if written.sound is None else ("yes" if written.sound else "no")
+        lines += [
+            "",
+            "## Tests written",
+            "",
+            f"- Files: {', '.join(written.added) or '(none said)'}",
+            f"- Writer says: {written.notes or '(nothing)'}",
+            f"- Sound: {sound}",
+            f"- Reviewer: {written.verdict or '(nothing)'}",
+            "",
+            "### Test output tail (after writing)",
+            "```text",
+            written.test.tail,
+            "```",
+        ]
     lines += ["", "## Test output tail", "```text", report.test.tail, "```", ""]
     return "\n".join(lines)
 
@@ -544,6 +661,9 @@ async def test_audit(
         for drop in gone
         if not any(one.source == drop.source and one.gap == drop.gap for one in final)
     ]
+    written = None
+    if agents.writer is not None and final:
+        written = await _written(task, final, test, agents, params, workspace)
     report = Report(
         summary=". ".join(
             [
@@ -559,6 +679,7 @@ async def test_audit(
                     else []
                 ),
                 f"{len(final)} gaps stand, {len(dropped)} dropped",
+                *([_said(written)] if written is not None else []),
             ]
         )
         + ".",
@@ -568,6 +689,7 @@ async def test_audit(
         gaps=final,
         dropped=dropped,
         test=test,
+        written=written,
     )
     if params.report_path:
         await workspace.write(params.report_path, _markdown(task, report).encode())
@@ -610,3 +732,67 @@ async def _reviewed(
         if isinstance(said, Review) and _covers(said, len(tagged)):
             return said
     return None
+
+
+def _said(written: Written) -> str:
+    """What the summary says of the writer's work."""
+    sound = "unchecked" if written.sound is None else ("sound" if written.sound else "unsound")
+    return f"{len(written.added)} test files written, {sound}"
+
+
+async def _written(
+    task: str,
+    gaps: list[Found],
+    test: TestRun,
+    agents: Agents,
+    params: Params,
+    workspace: Workspace,
+) -> Written:
+    """The writer's tests for what stood, the suite run again, and the reviewer on both."""
+    writer = agents.writer
+    assert writer is not None
+    said = await _answered(
+        writer,
+        WRITE.format(
+            task=task,
+            output=test.tail,
+            gaps=json.dumps(
+                [{"source": one.source, "gap": one.gap.model_dump(mode="json")} for one in gaps],
+                indent=2,
+                ensure_ascii=False,
+            ),
+        ),
+        session=await writer.spawn(),
+        env=workspace,
+        schema=WriteUp,
+    )
+    up = (
+        said
+        if isinstance(said, WriteUp)
+        else WriteUp(added=[], notes="the writer's answers did not fit")
+    )
+    rerun = await _tests(workspace, params)
+    check = await _answered(
+        agents["reviewer"],
+        SOUNDS.format(
+            task=task,
+            gaps=json.dumps(
+                [{"source": one.source, "gap": one.gap.model_dump(mode="json")} for one in gaps],
+                indent=2,
+                ensure_ascii=False,
+            ),
+            said=json.dumps(up.model_dump(mode="json"), indent=2, ensure_ascii=False),
+            output=rerun.tail,
+        ),
+        session=await agents["reviewer"].spawn(),
+        env=workspace,
+        schema=Sound,
+    )
+    sound = check if isinstance(check, Sound) else None
+    return Written(
+        added=up.added,
+        notes=up.notes,
+        test=rerun,
+        sound=None if sound is None else sound.sound,
+        verdict="" if sound is None else sound.verdict,
+    )

@@ -19,7 +19,6 @@ spent. `--resume` picks up the reports and the last review where the run stopped
 from __future__ import annotations
 
 import asyncio
-import datetime
 import json
 import re
 from typing import Literal, NamedTuple
@@ -31,8 +30,6 @@ from hmz.flows import (
     Agent,
     AgentCollection,
     BashEnvMixin,
-    Budget,
-    BudgetExceeded,
     EnvCollection,
     EnvFileNotFound,
     FilesEnvMixin,
@@ -160,7 +157,7 @@ class Report(pydantic.BaseModel):
 
 
 class Params(FlowParams):
-    """What the caller may set: the test command, the rounds, the report, and turn quotas."""
+    """What the caller may set: the test command, the rounds, and the report."""
 
     test_command: str = Field(
         default="uv run pytest -q",
@@ -173,33 +170,6 @@ class Params(FlowParams):
     report_path: str = Field(
         default="test-audit.md",
         description="Where to write the markdown report in the workspace; empty writes none.",
-    )
-    coverage_auditor_duration: float | None = Field(
-        default=None, ge=0, description="Seconds one turn of the coverage auditor may run for."
-    )
-    coverage_auditor_cost: float | None = Field(
-        default=None, ge=0, description="USD one turn of the coverage auditor may spend."
-    )
-    coverage_auditor_output_tokens: int | None = Field(
-        default=None, ge=0, description="Tokens one turn of the coverage auditor may write."
-    )
-    quality_auditor_duration: float | None = Field(
-        default=None, ge=0, description="Seconds one turn of the quality auditor may run for."
-    )
-    quality_auditor_cost: float | None = Field(
-        default=None, ge=0, description="USD one turn of the quality auditor may spend."
-    )
-    quality_auditor_output_tokens: int | None = Field(
-        default=None, ge=0, description="Tokens one turn of the quality auditor may write."
-    )
-    reviewer_duration: float | None = Field(
-        default=None, ge=0, description="Seconds one turn of the reviewer may run for."
-    )
-    reviewer_cost: float | None = Field(
-        default=None, ge=0, description="USD one turn of the reviewer may spend."
-    )
-    reviewer_output_tokens: int | None = Field(
-        default=None, ge=0, description="Tokens one turn of the reviewer may write."
     )
 
 
@@ -301,21 +271,6 @@ class _Item(NamedTuple):
     gap: Gap
 
 
-def _quota(params: Params, role: str) -> Budget | None:
-    """The budget one turn of `role` is held to, cut off at once; None for no quota."""
-    duration = getattr(params, f"{role}_duration")
-    cost = getattr(params, f"{role}_cost")
-    tokens = getattr(params, f"{role}_output_tokens")
-    if duration is None and cost is None and tokens is None:
-        return None
-    return Budget(
-        duration=None if duration is None else datetime.timedelta(seconds=duration),
-        cost=cost,
-        output_tokens=tokens,
-        graceful=False,
-    )
-
-
 async def _once(
     agent: Agent,
     prompt: str,
@@ -323,21 +278,16 @@ async def _once(
     session: object,
     env: Workspace,
     schema: type,
-    budget: Budget | None,
 ) -> object | None:
-    """One typed turn, as its answer or None where it answered out of shape or ran out.
+    """One typed turn, as its answer or None where it answered out of shape.
 
-    A turn cut off by its own quota is an answer that did not come, not the end of the run:
-    only the epic's own budget ends that, as `BudgetExceeded` of something above this turn.
+    The budget's own `BudgetExceeded` is not caught here: it ends the run, as a turn that
+    fails ends it with that failure.
     """
     try:
         return await agent.run(  # pyright: ignore[reportUnknownMemberType]
-            prompt, session=session, env=env, output_schema=schema, budget=budget  # pyright: ignore[reportUnknownArgumentType]
+            prompt, session=session, env=env, output_schema=schema  # pyright: ignore[reportUnknownArgumentType]
         )
-    except BudgetExceeded as error:
-        if not error.own:
-            raise
-        return None
     except OutputSchemaError:
         return None
 
@@ -349,11 +299,10 @@ async def _answered(
     session: object,
     env: Workspace,
     schema: type,
-    budget: Budget | None,
 ) -> object | None:
     """A typed answer, asked at most three times; None where none came back in shape."""
     for _ in range(3):
-        said = await _once(agent, prompt, session=session, env=env, schema=schema, budget=budget)
+        said = await _once(agent, prompt, session=session, env=env, schema=schema)
         if said is not None:
             return said
     return None
@@ -476,7 +425,6 @@ async def test_audit(
     state = ctx.state
     assert state is not None
     workspace = envs["workspace"]
-    quotas = {role: _quota(params, role) for role in (*AUDITORS, "reviewer")}
     test = await _tests(workspace, params)
     sessions = {role: await agents[role].spawn() for role in AUDITORS}
 
@@ -502,7 +450,6 @@ async def test_audit(
                     session=sessions[role],
                     env=workspace,
                     schema=GapReport,
-                    budget=quotas[role],
                 )
                 for role in AUDITORS
             )
@@ -540,7 +487,6 @@ async def test_audit(
                     session=sessions[role],
                     env=workspace,
                     schema=GapReport,
-                    budget=quotas[role],
                 )
                 if isinstance(revised, GapReport):
                     reports[role] = revised
@@ -562,7 +508,7 @@ async def test_audit(
         if not tagged:
             kept, drops = [], []
             break
-        review = await _reviewed(tagged, task, test, agents, params, workspace)
+        review = await _reviewed(tagged, task, test, agents, workspace)
         if review is None:
             unchecked = True
             kept = [(item, None) for item in tagged]
@@ -637,7 +583,6 @@ async def _reviewed(
     task: str,
     test: TestRun,
     agents: Agents,
-    params: Params,
     workspace: Workspace,
 ) -> Review | None:
     """One round's review, of a fresh session; None where no answer fit three times.
@@ -661,7 +606,6 @@ async def _reviewed(
             session=session,
             env=workspace,
             schema=Review,
-            budget=_quota(params, "reviewer"),
         )
         if isinstance(said, Review) and _covers(said, len(tagged)):
             return said

@@ -36,8 +36,8 @@ Or skip the flowverse: run the flow by path (`hmz exec -f ~/flows/test_audit …
 The flow runs `test_command` (`uv run pytest -q` by default) in the workspace itself, so
 its output is fact rather than claim; a non-zero exit does not stop the audit. It writes
 `test-audit.md` (`report_path`, empty writes none) and returns the report as data. The
-auditors and the reviewer go around `rounds` times (default 2), and each role's turn may
-take a quota of its own, as `-p coverage_auditor_cost=1.5`. The run is resumable:
+auditors and the reviewer go around `rounds` times (default 2); the budget Humanize itself
+takes (`-p budget.cost=…`) ends the run when it is spent. The run is resumable:
 `--resume` picks up the reports and the last review where a stopped run left them.
 
 ## Testing

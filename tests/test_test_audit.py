@@ -45,8 +45,8 @@ def report(*gaps: dict[str, Any], summary: str = "the tests fall short") -> dict
     return {"summary": summary, "covered_well": ["src/checkout.py"], "gaps": list(gaps)}
 
 
-def review(*judgements: dict[str, Any]) -> dict[str, Any]:
-    return {"judgements": list(judgements)}
+def review(*judgements: dict[str, Any], done: bool = False) -> dict[str, Any]:
+    return {"judgements": list(judgements), "done": done}
 
 
 def kept(index: int, revised: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -76,7 +76,6 @@ async def test_kept_gaps_appear_in_report() -> None:
         "audit the checkout tests",
         agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
         local=workspace(),
-        params={"rounds": 1},
     )
 
     assert [(one.source, one.gap.area) for one in said.gaps] == [
@@ -90,7 +89,7 @@ async def test_dropped_gap_is_listed_with_reason() -> None:
     cov = fakes.FakeAgentDriver(reply=[report(gap("checkout totals"))])
     qual = fakes.FakeAgentDriver(reply=[report(gap("discount tests"))])
     judge = fakes.FakeAgentDriver(
-        reply=[review(kept(0), dropped(1, "tests/test_checkout.py covers it"))]
+        reply=[review(kept(0), dropped(1, "tests/test_checkout.py covers it"), done=True)]
     )
 
     said = await fakes.run_fake(
@@ -98,7 +97,6 @@ async def test_dropped_gap_is_listed_with_reason() -> None:
         "audit the checkout tests",
         agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
         local=workspace(),
-        params={"rounds": 1},
     )
 
     assert [one.gap.area for one in said.gaps] == ["checkout totals"]
@@ -111,14 +109,13 @@ async def test_duplicate_is_dropped_as_duplicate() -> None:
     same = gap("checkout totals", evidence=["src/checkout.py:1"])
     cov = fakes.FakeAgentDriver(reply=[report(same)])
     qual = fakes.FakeAgentDriver(reply=[report(same)])
-    judge = fakes.FakeAgentDriver(reply=[review(kept(0), dropped(1, "duplicate of #0"))])
+    judge = fakes.FakeAgentDriver(reply=[review(kept(0), dropped(1, "duplicate of #0"), done=True)])
 
     said = await fakes.run_fake(
         FLOW,
         "audit the checkout tests",
         agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
         local=workspace(),
-        params={"rounds": 1},
     )
 
     assert [one.gap.area for one in said.gaps] == ["checkout totals"]
@@ -146,7 +143,6 @@ async def test_dropped_gap_returns_to_its_auditor() -> None:
         "audit the checkout tests",
         agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
         local=workspace(),
-        params={"rounds": 2},
     )
 
     assert [(one.source, one.gap.missing) for one in said.gaps] == [
@@ -156,6 +152,28 @@ async def test_dropped_gap_returns_to_its_auditor() -> None:
     assert len(judge.sessions) == 2
     assert len(qual.sessions) == 1 and len(qual.prompts) == 1
     assert reason in cov.prompts[1]
+
+
+async def test_done_ends_the_loop_without_revision() -> None:
+    """The reviewer's `done` stops the loop even when it dropped something: no feedback goes back."""
+    cov = fakes.FakeAgentDriver(reply=[report(gap("checkout totals"))])
+    qual = fakes.FakeAgentDriver(reply=[report(gap("discount tests"))])
+    judge = fakes.FakeAgentDriver(
+        reply=[review(kept(0), dropped(1, "tests/test_checkout.py covers it"), done=True)]
+    )
+
+    said = await fakes.run_fake(
+        FLOW,
+        "audit the checkout tests",
+        agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
+        local=workspace(),
+    )
+
+    assert [one.gap.area for one in said.gaps] == ["checkout totals"]
+    assert len(said.dropped) == 1
+    # One review only: `done` said the audit was settled, so nothing went back to the auditors.
+    assert len(judge.sessions) == 1
+    assert len(cov.prompts) == 1 and len(qual.prompts) == 1
 
 
 async def test_missing_evidence_path_is_dropped_mechanically() -> None:
@@ -172,7 +190,6 @@ async def test_missing_evidence_path_is_dropped_mechanically() -> None:
         "audit the checkout tests",
         agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
         local=workspace(),
-        params={"rounds": 1},
     )
 
     assert [one.gap.area for one in said.gaps] == ["discount tests"]
@@ -194,7 +211,6 @@ async def test_schema_retry_then_fallback() -> None:
         "audit the checkout tests",
         agents={"coverage_auditor": cov, "quality_auditor": qual, "reviewer": judge},
         local=workspace(),
-        params={"rounds": 1},
     )
     assert len(said.gaps) == 2
     assert len(judge.prompts) == 2
@@ -209,7 +225,6 @@ async def test_schema_retry_then_fallback() -> None:
             "reviewer": lost,
         },
         local=workspace(),
-        params={"rounds": 1},
     )
     assert len(said.gaps) == 2
     assert "unchecked" in said.summary
@@ -226,7 +241,6 @@ async def test_failed_tests_still_audit() -> None:
             "reviewer": fakes.FakeAgentDriver(reply=[review(kept(0), kept(1))]),
         },
         local=workspace(out=(2, "2 passed, 1 failed", "")),
-        params={"rounds": 1},
     )
 
     assert said.test.returncode == 2
@@ -245,7 +259,6 @@ async def test_report_file_written() -> None:
             "reviewer": fakes.FakeAgentDriver(reply=[review(kept(0), kept(1))]),
         },
         local=box,
-        params={"rounds": 1},
     )
 
     written = box.text("test-audit.md")
@@ -279,7 +292,6 @@ async def test_resume_picks_up_mid_audit(tmp_path: Path) -> None:
                 ),
             },
             local=workspace(),
-            params={"rounds": 2},
             journal=journal,
         )
 
@@ -295,7 +307,6 @@ async def test_resume_picks_up_mid_audit(tmp_path: Path) -> None:
             "reviewer": fakes.FakeAgentDriver(reply=[review(kept(0), kept(1))]),
         },
         local=workspace(),
-        params={"rounds": 2},
         journal=journal,
         resume=True,
     )
@@ -329,7 +340,6 @@ async def test_writer_writes_and_the_reviewer_says_sound() -> None:
             "writer": writer,
         },
         local=box,
-        params={"rounds": 1},
     )
 
     assert said.written is not None
@@ -357,7 +367,6 @@ async def test_unsound_tests_are_flagged() -> None:
             ),
         },
         local=workspace(),
-        params={"rounds": 1},
     )
 
     assert said.written is not None
@@ -377,7 +386,6 @@ async def test_without_the_writer_nothing_is_written() -> None:
             "reviewer": fakes.FakeAgentDriver(reply=[review(kept(0), kept(1))]),
         },
         local=box,
-        params={"rounds": 1},
     )
 
     assert said.written is None

@@ -13,9 +13,10 @@ again. Give it a `writer` (`-a writer=…`) and what stands is written as tests 
 suite is run again, and the reviewer judges whether the new tests are sound before the report
 says so.
 
-It ends when the last round's review leaves nothing dropped, or `rounds` run out; a turn that
-fails ends it with that failure, and the budget's `BudgetExceeded` ends it when the budget is
-spent. `--resume` picks up the reports and the last review where the run stopped.
+It ends when the reviewer says the audit is done or when the last round's review leaves
+nothing dropped; a turn that fails ends it with that failure, and the budget's
+`BudgetExceeded` ends it when the budget is spent. `--resume` picks up the reports and
+the last review where the run stopped.
 """
 
 from __future__ import annotations
@@ -123,6 +124,12 @@ class Review(pydantic.BaseModel):
     model_config = {"extra": "forbid"}
 
     judgements: list[Judgement] = Field(description="One judgement per gap, every index covered.")
+    done: bool = Field(
+        description="True only when the gaps that stand are everything this audit should "
+        "report: nothing invented that your reading did not already drop, nothing important "
+        "still unfound, and no dropped gap worth sending back for revision. False if the "
+        "auditors should have another round."
+    )
 
 
 class Drop(pydantic.BaseModel):
@@ -200,15 +207,12 @@ class Report(pydantic.BaseModel):
 
 
 class Params(FlowParams):
-    """What the caller may set: the test command, the rounds, and the report."""
+    """What the caller may set: the test command and the report."""
 
     test_command: str = Field(
         default="uv run pytest -q",
         description="The test or coverage command to run in the workspace, as bash -c takes it. "
         "A non-zero exit does not stop the audit.",
-    )
-    rounds: int = Field(
-        default=2, ge=1, description="How many times the auditors and the reviewer go around."
     )
     report_path: str = Field(
         default="test-audit.md",
@@ -305,7 +309,9 @@ The test command's output tail, as fact:
 Every gap the auditors reported, numbered from 0. Judge each one by its index:
 <gaps>
 {gaps}
-</gaps>"""
+</gaps>
+
+Then say in `done` whether this audit is finished, as its field describes."""
 
 PICKED_UP = """Work in this repository is already under way: an earlier run of this audit here \
 was stopped before it finished. What carries over is the repository and the reports and the \
@@ -547,7 +553,6 @@ async def test_audit(
 
     reports: dict[str, GapReport] = {}
     feedback: list[dict[str, object]] = []
-    reviews = 0
     gone: list[Drop] = []
     picked_up = "reports" in state
     if picked_up:
@@ -556,7 +561,6 @@ async def test_audit(
             role: GapReport.model_validate(dump) for role, dump in state["reports"].items()
         }
         feedback = list(state["dropped"])
-        reviews = int(state["reviews"])
         gone = [Drop.model_validate(dump) for dump in state["gone"]]
     else:
         said = await asyncio.gather(
@@ -582,7 +586,6 @@ async def test_audit(
             role: report.model_dump(mode="json") for role, report in reports.items()
         }
         state["dropped"] = []
-        state["reviews"] = 0
         state["gone"] = []
 
     kept: list[tuple[_Item, Gap | None]] = []
@@ -632,11 +635,9 @@ async def test_audit(
             drops = []
             break
         kept, drops = _judged(tagged, review)
-        reviews += 1
-        state["reviews"] = reviews
         for _, item, reason in drops:
             _remember(gone, Drop(source=item.source, gap=item.gap, reason=reason), state)  # pyright: ignore[reportArgumentType]
-        if not drops or reviews >= params.rounds:
+        if review.done or not drops:
             break
         feedback = [
             {
@@ -693,7 +694,7 @@ async def test_audit(
     )
     if params.report_path:
         await workspace.write(params.report_path, _markdown(task, report).encode())
-    for key in ("reports", "dropped", "reviews", "gone"):
+    for key in ("reports", "dropped", "gone"):
         if key in state:
             del state[key]
     print(report.summary)

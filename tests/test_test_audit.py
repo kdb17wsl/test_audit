@@ -2,7 +2,7 @@
 
 Run from this project's root:
 
-    uvx --with hmz --with pytest-asyncio pytest -q -o asyncio_mode=auto .hmz/tests
+    uvx --with hmz --with pytest-asyncio pytest -q -o asyncio_mode=auto tests
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pytest
 from hmz.sdk import fakes
 
 #: The flow under test, by its directory: found wherever these tests are run from.
-FLOW = str(Path(__file__).resolve().parents[1] / "flows" / "test_audit")
+FLOW = str(Path(__file__).resolve().parents[1] / "test_audit")
 
 #: What every fake workspace holds: a source file, and a test that reaches it.
 FILES = {

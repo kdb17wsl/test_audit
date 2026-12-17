@@ -1,0 +1,46 @@
+# test_audit
+
+A [humanize](https://humanfia.ai/humanize) flow that audits a project's test gaps.
+
+Two auditors read the repository against a test run the flow makes itself — one for
+coverage gaps (paths, branches and functions no test exercises), one for quality gaps
+(tests that assert too little, edge and error paths no case reaches). A fresh reviewer
+every round holds every gap to what the files show: an invented gap is dropped, a
+duplicated gap is dropped, and each drop goes back to the auditor that reported it as the
+reason to report again. What stands comes out as a structured report and a markdown file.
+
+## Usage
+
+Run it in the repository you want audited, pointing `-f` at this flow's directory:
+
+```sh
+cd ~/shop
+hmz exec -f ~/flows/test_audit \
+    -a coverage_auditor=claude/claude-opus-5:high \
+    -a quality_auditor=claude/claude-haiku-4-5 \
+    -a reviewer=claude/claude-opus-5 \
+    -p budget.cost=10 \
+    "audit the checkout module's tests"
+```
+
+Or copy `test_audit/` into a project's `.hmz/flows/` and run it as `-f test_audit`.
+
+The flow runs `test_command` (`uv run pytest -q` by default) in the workspace itself, so
+its output is fact rather than claim; a non-zero exit does not stop the audit. It writes
+`test-audit.md` (`report_path`, empty writes none) and returns the report as data. The
+auditors and the reviewer go around `rounds` times (default 2), and each role's turn may
+take a quota of its own, as `-p coverage_auditor_cost=1.5`. The run is resumable:
+`--resume` picks up the reports and the last review where a stopped run left them.
+
+## Testing
+
+The tests drive the flow with scripted agents and an in-memory workspace — no coding
+agent starts, no token is spent:
+
+```sh
+uvx --with hmz --with pytest-asyncio pytest -q -o asyncio_mode=auto tests
+```
+
+## License
+
+[Apache-2.0](LICENSE)
